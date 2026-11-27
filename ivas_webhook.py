@@ -10,6 +10,7 @@ Deploy run:  gunicorn ivas_webhook:app
 """
 import hashlib
 import hmac
+import html
 import json
 import os
 from collections import deque
@@ -81,9 +82,71 @@ def ivas_webhook():
     return jsonify(status="ok"), 200  # respond fast with 2xx
 
 
+def key_ok() -> bool:
+    return bool(VIEW_KEY) and hmac.compare_digest(
+        request.args.get("key", ""), VIEW_KEY
+    )
+
+
+PAGE = """<!doctype html>
+<html><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="10">
+<title>IVAS Messages</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#f3f4f6;margin:0;padding:12px;color:#111}
+  h1{font-size:18px;margin:4px 0 12px}
+  .card{background:#fff;border-radius:10px;padding:12px;margin-bottom:10px;
+        box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  .top{display:flex;justify-content:space-between;font-size:13px;color:#555}
+  .src{font-weight:700;color:#b45309}
+  .msg{font-size:17px;margin:8px 0;word-break:break-word;user-select:all}
+  .meta{font-size:12px;color:#666}
+  .empty{text-align:center;color:#777;margin-top:40px}
+</style></head><body>
+<h1>Messages (%COUNT%) &middot; auto-refresh 10s</h1>
+%CARDS%
+</body></html>"""
+
+
 @app.route("/messages")
 def messages():
-    if not VIEW_KEY or request.args.get("key") != VIEW_KEY:
+    if not key_ok():
+        return "forbidden", 403
+
+    cards = []
+    for e in recent:
+        d = e.get("data", {}) or {}
+        esc = lambda v: html.escape(str(v if v is not None else ""))
+        if e.get("event") == "message.received":
+            body = esc(d.get("message"))
+            meta = (
+                f"To: {esc(d.get('number'))} &middot; "
+                f"Range: {esc(d.get('range_name'))} &middot; "
+                f"{esc(d.get('rate'))} {esc(d.get('currency'))}"
+            )
+            title = esc(d.get("source") or "Unknown")
+        else:
+            body = esc(json.dumps(d, ensure_ascii=False))
+            meta = ""
+            title = esc(e.get("event"))
+        cards.append(
+            f'<div class="card"><div class="top"><span class="src">{title}</span>'
+            f'<span>{esc(e["received_at"][:19].replace("T", " "))} UTC</span></div>'
+            f'<div class="msg">{body}</div><div class="meta">{meta}</div></div>'
+        )
+
+    if not cards:
+        cards = ['<div class="empty">No messages yet</div>']
+
+    page = PAGE.replace("%COUNT%", str(len(recent))).replace("%CARDS%", "".join(cards))
+    return page, 200, {"Content-Type": "text/html; charset=utf-8"}
+
+
+@app.route("/messages.json")
+def messages_json():
+    if not key_ok():
         return "forbidden", 403
     return jsonify(list(recent))
 
